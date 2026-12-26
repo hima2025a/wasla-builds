@@ -1,0 +1,60 @@
+name: Mirror verified Dokkan Android build
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: Source Android workflow run number
+        required: true
+        type: string
+      source_sha:
+        description: Full source commit SHA expected for the APKs
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dokkan-android-mirror-${{ inputs.build_number }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the source release and publish APKs
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == hima2025a/wasla-builds ]]
+          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]{0,8}$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          TAG="build-$BUILD_NUMBER"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Destination already exists; refusing to replace it."
+            exit 1
+          fi
+          BASE=https://api.github.com/repos/hima2025a/wasla
+          curl -fsS --retry 2 --max-time 20 "$BASE/git/ref/tags/$TAG" -o source-tag.json
+          jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' source-tag.json >/dev/null
+          curl -fsS --retry 2 --max-time 20 "$BASE/releases/tags/$TAG" -o source-release.json
+          jq -e --arg tag "$TAG" --arg sha "$SOURCE_SHA" '
+            .tag_name == $tag and .draft == false and (.body | contains($sha))
+          ' source-release.json >/dev/null
+          for asset in wasla-arm64.apk wasla-arm32.apk; do
+            URL="https://github.com/hima2025a/wasla/releases/download/$TAG/$asset"
+            DIGEST=$(jq -er --arg name "$asset" --arg url "$URL" '
+              [.assets[] | select(.name == $name and .browser_download_url == $url)]
+              | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))
+            ' source-release.json)
+            curl -fsSL --retry 2 --max-time 60 "$URL" -o "$asset"
+            printf '%s  %s\n' "${DIGEST#sha256:}" "$asset" | sha256sum --check --status
+          done
+          gh release create "$TAG" wasla-arm64.apk wasla-arm32.apk \
+            --repo "$GITHUB_REPOSITORY" --latest \
+            --title "نسخة تجريبية $BUILD_NUMBER" \
+            --notes "بناء دكان من التعديل $SOURCE_SHA. نزّل wasla-arm64.apk (أو wasla-arm32.apk لموبايل أقدم)."
