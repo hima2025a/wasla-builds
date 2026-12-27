@@ -34,8 +34,8 @@ jobs:
           DIG=$(jq -r --arg u "$URL" '[.assets[] | select(.browser_download_url == $u)] | .[0].digest // empty' one.json)
           echo "digest=$DIG"
           test -n "$DIG"
-          curl -fsSL --retry 2 --max-time 300 "$URL" -o z.zip
-          printf '%s  z.zip\n' "${DIG#sha256:}" | sha256sum --check --status
-          unzip -l z.zip | grep -q wasla.exe
-          unzip -l z.zip | grep -q msvcp140.dll
-          gh release create "$TAG" z.zip -R "$GITHUB_REPOSITORY" --title "نسخة ويندوز" --notes "نسخة ويندوز من دكان من التعديل $SHA"
+          curl -fsSL --retry 2 --max-time 300 "$URL" -o dokkan-windows.zip
+          printf '%s  dokkan-windows.zip\n' "${DIG#sha256:}" | sha256sum --check --status
+          unzip -l dokkan-windows.zip | grep -q wasla.exe
+          unzip -l dokkan-windows.zip | grep -q msvcp140.dll
+          gh release create "$TAG" dokkan-windows.zip -R "$GITHUB_REPOSITORY" --title "نسخة ويندوز" --notes "نسخة ويندوز من دكان من التعديل $SHA"
