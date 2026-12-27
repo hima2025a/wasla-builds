@@ -20,16 +20,20 @@ jobs:
           SRC=https://api.github.com/repos/hima2025a/wasla
           curl -fsS "$SRC/releases?per_page=30" -o rel.json
           TAG=$(jq -r '[.[] | select(.tag_name | test("^build-win-[0-9]+$"))] | sort_by(.created_at) | last | .tag_name' rel.json)
+          echo "tag=$TAG"
           test -n "$TAG"
           SHA=$(curl -fsS "$SRC/git/ref/tags/$TAG" | jq -r '.object.sha')
-          URL="https://github.com/hima2025a/wasla/releases/download/$TAG/dokkan-windows.zip"
-          DIG=$(jq -r --arg t "$TAG" --arg u "$URL" '[.[] | select(.tag_name == $t)] | .[0].assets[] | select(.browser_download_url == $u) | .digest' rel.json)
+          echo "sha=$SHA"
           test -n "$SHA"
-          test -n "$DIG"
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Destination already exists; refusing to replace it."
             exit 1
           fi
+          curl -fsS "$SRC/releases/tags/$TAG" -o one.json
+          URL="https://github.com/hima2025a/wasla/releases/download/$TAG/dokkan-windows.zip"
+          DIG=$(jq -r --arg u "$URL" '[.assets[] | select(.browser_download_url == $u)] | .[0].digest // empty' one.json)
+          echo "digest=$DIG"
+          test -n "$DIG"
           curl -fsSL --retry 2 --max-time 300 "$URL" -o z.zip
           printf '%s  z.zip\n' "${DIG#sha256:}" | sha256sum --check --status
           unzip -l z.zip | grep -q wasla.exe
