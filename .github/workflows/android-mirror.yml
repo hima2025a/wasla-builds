@@ -18,10 +18,10 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_REPOSITORY" == hima2025a/wasla-builds ]]
           SRC=https://api.github.com/repos/hima2025a/wasla
-          curl -fsS "$SRC/releases?per_page=30" -o rel.json
+          curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$SRC/releases?per_page=30" -o rel.json
           TAG=$(jq -r '[.[] | select(.tag_name | test("^build-[0-9]+$"))] | sort_by(.created_at) | last | .tag_name' rel.json)
           test -n "$TAG"
-          SHA=$(curl -fsS "$SRC/git/ref/tags/$TAG" | jq -r '.object.sha')
+          SHA=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$SRC/git/ref/tags/$TAG" | jq -r '.object.sha')
           test -n "$SHA"
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Destination already exists; refusing to replace it."
