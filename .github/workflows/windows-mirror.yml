@@ -18,8 +18,15 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_REPOSITORY" == hima2025a/wasla-builds ]]
           SRC=https://api.github.com/repos/hima2025a/wasla
-          curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$SRC/releases?per_page=100" -o rel.json
-          TAG=$(jq -r '[.[] | select(.tag_name | test("^build-win-[0-9]+$"))] | map(.tag_name) | sort_by(ltrimstr("build-win-") | tonumber) | last' rel.json)
+          # أسماء التاجات بتيجي كاملة من /tags (مش /releases اللي بيرجع صفحة
+          # واحدة بترتيب مش مضمون)، وبعدين بنختار أكبر رقم نسخة عدديًا.
+          : > tags.txt
+          for page in 1 2 3; do
+            curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$SRC/tags?per_page=100&page=$page" -o tags.json
+            jq -r '.[].name' tags.json >> tags.txt
+            test "$(jq length tags.json)" -lt 100 && break
+          done
+          TAG=$(grep -E '^build-win-[0-9]+$' tags.txt | sed 's/^build-win-//' | sort -n | tail -1 | sed 's/^/build-win-/')
           echo "tag=$TAG"
           test -n "$TAG"
           SHA=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$SRC/git/ref/tags/$TAG" | jq -r '.object.sha')
@@ -34,3 +41,8 @@ jobs:
           DIG=$(jq -r --arg u "$URL" '[.assets[] | select(.browser_download_url == $u)] | .[0].digest // empty' one.json)
           echo "digest=$DIG"
           test -n "$DIG"
+          curl -fsSL --retry 2 --max-time 300 "$URL" -o dokkan-windows.zip
+          printf '%s dokkan-windows.zip\n' "${DIG#sha256:}" | sha256sum --check --status
+          unzip -l dokkan-windows.zip | grep -q dokkan.exe
+          unzip -l dokkan-windows.zip | grep -q msvcp140.dll
+          gh release create "$TAG" dokkan-windows.zip -R "$GITHUB_REPOSITORY" --title "نسخة ويندوز" --notes "نسخة ويندوز من دكان من التعديل $SHA"
