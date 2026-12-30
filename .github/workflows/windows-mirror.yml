@@ -18,8 +18,8 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_REPOSITORY" == hima2025a/wasla-builds ]]
           SRC=https://api.github.com/repos/hima2025a/wasla
-          curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$SRC/releases?per_page=30" -o rel.json
-          TAG=$(jq -r '[.[] | select(.tag_name | test("^build-win-[0-9]+$"))] | sort_by(.created_at) | last | .tag_name' rel.json)
+          curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$SRC/releases?per_page=100" -o rel.json
+          TAG=$(jq -r '[.[] | select(.tag_name | test("^build-win-[0-9]+$"))] | map(.tag_name) | sort_by(ltrimstr("build-win-") | tonumber) | last' rel.json)
           echo "tag=$TAG"
           test -n "$TAG"
           SHA=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$SRC/git/ref/tags/$TAG" | jq -r '.object.sha')
@@ -34,4 +34,3 @@ jobs:
           DIG=$(jq -r --arg u "$URL" '[.assets[] | select(.browser_download_url == $u)] | .[0].digest // empty' one.json)
           echo "digest=$DIG"
           test -n "$DIG"
-
