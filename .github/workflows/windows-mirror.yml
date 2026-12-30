@@ -36,6 +36,6 @@ jobs:
           test -n "$DIG"
           curl -fsSL --retry 2 --max-time 300 "$URL" -o dokkan-windows.zip
           printf '%s  dokkan-windows.zip\n' "${DIG#sha256:}" | sha256sum --check --status
-          unzip -l dokkan-windows.zip | grep -q wasla.exe
+          unzip -l dokkan-windows.zip | grep -q dokkan.exe
           unzip -l dokkan-windows.zip | grep -q msvcp140.dll
           gh release create "$TAG" dokkan-windows.zip -R "$GITHUB_REPOSITORY" --title "نسخة ويندوز" --notes "نسخة ويندوز من دكان من التعديل $SHA"
