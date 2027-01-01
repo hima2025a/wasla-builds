@@ -1,0 +1,165 @@
+name: backup-win-check
+
+# فحص مسار النسخ الاحتياطي في المنتج على ويندوز فعلياً: نسختان متتاليتان ثم استعادة.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'bunyan ref to build'
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  backup-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: hima2025a/bunyan
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: بناء الواجهة والنشر
+        shell: pwsh
+        run: |
+          cd web
+          npm ci
+          npm run build
+          cd ..
+          dotnet publish src/Bunyan.Api -c Release -r win-x64 --self-contained true -p:DebugType=none -o publish
+
+      - name: فحص النسخ الاحتياطي على ويندوز
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Transcript -Path (Join-Path $PWD 'backup-report.txt') -Force | Out-Null
+          $base = 'http://127.0.0.1:5098'
+          $backupFolder = Join-Path $env:RUNNER_TEMP 'BUNYAN Backups'
+          $env:BUNYAN_BACKUP_FOLDER = $backupFolder
+          $env:ASPNETCORE_URLS = $base
+          $env:BUNYAN_PROVIDER = 'Sqlite'
+          $env:BUNYAN_CONNECTION = 'Data Source=' + (Join-Path $env:RUNNER_TEMP 'backup.db')
+          $pub = Join-Path $PWD 'publish'
+          $exe = Join-Path $pub 'Bunyan.Api.exe'
+          $p = Start-Process -FilePath $exe -WorkingDirectory $pub -PassThru -RedirectStandardOutput (Join-Path $pub 'out.log') -RedirectStandardError (Join-Path $pub 'err.log')
+          function Show($label, $obj) { Write-Host ($label + ': ' + ($obj | ConvertTo-Json -Compress -Depth 6)) }
+          function ShowErr($label, $err) {
+            Write-Host ($label + ' FAILED: ' + $err.Exception.Message)
+            try {
+              $resp = $err.Exception.Response
+              if ($resp) {
+                $reader = New-Object System.IO.StreamReader($resp.GetResponseStream())
+                Write-Host ($label + ' body: ' + $reader.ReadToEnd())
+              }
+            } catch { Write-Host ($label + ' body unreadable') }
+          }
+          try {
+            $health = $null
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 1
+              try { $health = Invoke-RestMethod "$base/api/health" -TimeoutSec 2; break } catch {}
+              if ($p.HasExited) { throw "exe exited during startup with $($p.ExitCode)" }
+            }
+            if (-not $health) { throw 'service did not answer on 5098' }
+            Show 'health' $health
+
+            $setupBody = @{ companyName='شركة الاختبار'; countryCode='EG'; currencyCode='EGP';
+              administratorUserName='admin'; administratorDisplayName='مدير النظام';
+              password='Backup-Admin-2027!'; confirmPassword='Backup-Admin-2027!' } | ConvertTo-Json
+            $setup = Invoke-WebRequest "$base/api/setup" -Method Post -ContentType 'application/json' -Body $setupBody -UseBasicParsing
+            Write-Host "setup status=$($setup.StatusCode)"
+
+            $session = $null
+            $loginBody = @{ userName='admin'; password='Backup-Admin-2027!' } | ConvertTo-Json
+            $login = Invoke-WebRequest "$base/api/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -SessionVariable session -UseBasicParsing
+            Write-Host "login status=$($login.StatusCode)"
+
+            $projectBody = @{ code='PRJ-001'; name='برج الاختبار'; clientName='عميل الاختبار'; contractNumber='C-1';
+              contractDate='2027-01-01'; contractValue=1200000000; startDate='2027-01-01'; plannedEndDate='2027-12-31'; notes=$null } | ConvertTo-Json
+            $project = Invoke-RestMethod "$base/api/projects" -Method Post -ContentType 'application/json' -Body $projectBody -WebSession $session
+            Write-Host "project: $($project.code)"
+
+            function NewCertificate($from, $to) {
+              $body = @{ projectId=$project.id; periodFrom=$from; periodTo=$to; retentionBasisPoints=500; advanceBasisPoints=1000;
+                notes='مستخلص'; lines=@(@{ description='أعمال'; unit='م3'; quantity=10; unitPrice=100000 }) } | ConvertTo-Json -Depth 6
+              $cert = Invoke-RestMethod "$base/api/certificates" -Method Post -ContentType 'application/json' -Body $body -WebSession $session
+              Invoke-RestMethod "$base/api/certificates/$($cert.id)/approve" -Method Post -WebSession $session | Out-Null
+              return Invoke-RestMethod "$base/api/certificates/$($cert.id)/post" -Method Post -WebSession $session
+            }
+
+            $c1 = NewCertificate '2027-01-01' '2027-01-31'
+            Write-Host "certificate 1 posted: status=$($c1.status)"
+            $list1 = Invoke-RestMethod "$base/api/certificates" -WebSession $session
+            Write-Host "certificates after 1: $(@($list1).Count)"
+
+            Write-Host "--- backup 1 (database has data)"
+            $backupOk = $true
+            try {
+              $b1 = Invoke-RestMethod "$base/api/backup" -Method Post -WebSession $session
+              Show 'backup1' $b1
+              if (Test-Path $b1.fullPath) {
+                $disk = (Get-Item $b1.fullPath).Length
+                Write-Host "backup1 on disk: $disk bytes, api said $($b1.sizeBytes)"
+              } else { Write-Host "backup1 file missing at $($b1.fullPath)" }
+              $v1 = Invoke-RestMethod "$base/api/backup/verify" -Method Post -ContentType 'application/json' -Body (@{ fileName=$b1.fileName } | ConvertTo-Json) -WebSession $session
+              Show 'verify1' $v1
+            } catch { ShowErr 'backup1' $_; $backupOk = $false }
+
+            $c2 = NewCertificate '2027-02-01' '2027-02-28'
+            Write-Host "certificate 2 posted: status=$($c2.status)"
+            $list2 = Invoke-RestMethod "$base/api/certificates" -WebSession $session
+            Write-Host "certificates after 2: $(@($list2).Count)"
+
+            Write-Host "--- backup 2 (repeat on a busier database)"
+            if ($backupOk) {
+              try {
+                $b2 = Invoke-RestMethod "$base/api/backup" -Method Post -WebSession $session
+                Show 'backup2' $b2
+                $v2 = Invoke-RestMethod "$base/api/backup/verify" -Method Post -ContentType 'application/json' -Body (@{ fileName=$b2.fileName } | ConvertTo-Json) -WebSession $session
+                Show 'verify2' $v2
+              } catch { ShowErr 'backup2' $_; $backupOk = $false }
+            }
+
+            Write-Host "--- restore from backup 1"
+            if ($backupOk) {
+              try {
+                $r = Invoke-RestMethod "$base/api/backup/restore" -Method Post -ContentType 'application/json' -Body (@{ fileName=$b1.fileName } | ConvertTo-Json) -WebSession $session
+                Show 'restore' $r
+              } catch { ShowErr 'restore' $_ }
+            }
+
+            Start-Sleep -Seconds 3
+            try {
+              $session2 = $null
+              Invoke-WebRequest "$base/api/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -SessionVariable session2 -UseBasicParsing | Out-Null
+              $after = Invoke-RestMethod "$base/api/certificates" -WebSession $session2
+              Write-Host "certificates after restore: $(@($after).Count)"
+              $files = Invoke-RestMethod "$base/api/backup" -WebSession $session2
+              Show 'folder' $files.folder
+              Write-Host ('files: ' + (($files.files | ForEach-Object { $_.fileName + ' (' + $_.sizeBytes + ')' }) -join ', '))
+            } catch { ShowErr 'after-restore' $_ }
+
+            Write-Host 'BACKUP CHECK DONE'
+          } finally {
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+            Write-Host '--- stdout ---'
+            Get-Content (Join-Path $pub 'out.log') -ErrorAction SilentlyContinue | Select-Object -Last 30 | Write-Host
+            Write-Host '--- stderr ---'
+            Get-Content (Join-Path $pub 'err.log') -ErrorAction SilentlyContinue | Select-Object -Last 30 | Write-Host
+            Stop-Transcript | Out-Null
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backup-report
+          path: backup-report.txt
