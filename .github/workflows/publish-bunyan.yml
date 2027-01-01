@@ -43,7 +43,9 @@ jobs:
 
       - name: نشر الـAPI لويندوز
         shell: pwsh
-        run: dotnet publish src/Bunyan.Api -c Release -r win-x64 --self-contained false -o publish
+        run: |
+          dotnet publish src/Bunyan.Api -c Release -r win-x64 --self-contained true -p:DebugType=none -p:GenerateDocumentationFile=false -o publish
+          Get-ChildItem publish -Recurse -Include *.pdb | Remove-Item -Force
 
       - name: التحقق من وجود الواجهة داخل النشر
         shell: pwsh
@@ -133,6 +135,28 @@ jobs:
 
             $list = Invoke-RestMethod 'http://127.0.0.1:5099/api/certificates' -WebSession $session
             Write-Host "certificates list: $($list | ConvertTo-Json -Compress -Depth 3)"
+
+            $supplierBody = @{ code = 'SUP-001'; name = 'مورد حديد التسليح'; phone = '01000000000'; taxNumber = '123-456-789' } | ConvertTo-Json
+            $supplier = Invoke-RestMethod 'http://127.0.0.1:5099/api/suppliers' -Method Post -ContentType 'application/json' -Body $supplierBody -WebSession $session
+            Write-Host "supplier created: $($supplier | ConvertTo-Json -Compress)"
+
+            $purchaseBody = @{
+              supplierId = $supplier.id
+              projectId = $project.id
+              invoiceDate = '2027-01-15'
+              supplierReference = 'INV-2027-15'
+              notes = 'فاتورة مورد الاختبار'
+              lines = @(
+                @{ description = 'حديد تسليح 12مم'; unit = 'طن'; quantity = 5; unitPrice = 2000000 }
+              )
+            } | ConvertTo-Json -Depth 6
+            $purchase = Invoke-RestMethod 'http://127.0.0.1:5099/api/purchases' -Method Post -ContentType 'application/json' -Body $purchaseBody -WebSession $session
+            Write-Host "purchase created: $($purchase | ConvertTo-Json -Compress -Depth 4)"
+            $purchasePosted = Invoke-RestMethod "http://127.0.0.1:5099/api/purchases/$($purchase.id)/post" -Method Post -WebSession $session
+            Write-Host "purchase posted: status=$($purchasePosted.status) total=$($purchasePosted.total)"
+
+            $trial = Invoke-RestMethod 'http://127.0.0.1:5099/api/reports/trial-balance' -WebSession $session
+            Write-Host "trial balance: $($trial | ConvertTo-Json -Compress -Depth 4)"
 
             $print = Invoke-WebRequest "http://127.0.0.1:5099/print/certificate/$($cert.id)" -WebSession $session -UseBasicParsing
             Write-Host "print certificate status=$($print.StatusCode) length=$($print.Content.Length)"
