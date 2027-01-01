@@ -9,6 +9,10 @@ on:
         description: 'bunyan ref to build'
         required: false
         default: main
+      tag:
+        description: 'release tag'
+        required: false
+        default: bunyan-v22-win-x64
 
 permissions:
   contents: write
@@ -39,9 +43,7 @@ jobs:
 
       - name: نشر الـAPI لويندوز
         shell: pwsh
-        run: |
-          dotnet publish src/Bunyan.Api -c Release -r win-x64 --self-contained true -p:DebugType=none -p:GenerateDocumentationFile=false -o publish
-          Get-ChildItem publish -Recurse -Include *.pdb | Remove-Item -Force
+        run: dotnet publish src/Bunyan.Api -c Release -r win-x64 --self-contained false -o publish
 
       - name: التحقق من وجود الواجهة داخل النشر
         shell: pwsh
@@ -132,28 +134,28 @@ jobs:
             $list = Invoke-RestMethod 'http://127.0.0.1:5099/api/certificates' -WebSession $session
             Write-Host "certificates list: $($list | ConvertTo-Json -Compress -Depth 3)"
 
-            $supplierBody = @{ code = 'SUP-001'; name = 'مورد حديد التسليح'; phone = '01000000000'; taxNumber = '123-456-789' } | ConvertTo-Json
-            $supplier = Invoke-RestMethod 'http://127.0.0.1:5099/api/suppliers' -Method Post -ContentType 'application/json' -Body $supplierBody -WebSession $session
-            Write-Host "supplier created: $($supplier | ConvertTo-Json -Compress)"
+            $print = Invoke-WebRequest "http://127.0.0.1:5099/print/certificate/$($cert.id)" -WebSession $session -UseBasicParsing
+            Write-Host "print certificate status=$($print.StatusCode) length=$($print.Content.Length)"
+            if ($print.Content -notmatch 'مستخلص') { throw 'صفحة الطباعة لا تحتوي عنوان المستخلص' }
 
-            $purchaseBody = @{
-              supplierId = $supplier.id
-              projectId = $project.id
-              invoiceDate = '2027-01-15'
-              supplierReference = 'INV-2027-15'
-              notes = 'فاتورة مورد الاختبار'
-              lines = @(
-                @{ description = 'حديد تسليح 12مم'; unit = 'طن'; quantity = 5; unitPrice = 2000000 }
-              )
-            } | ConvertTo-Json -Depth 6
-            $purchase = Invoke-RestMethod 'http://127.0.0.1:5099/api/purchases' -Method Post -ContentType 'application/json' -Body $purchaseBody -WebSession $session
-            Write-Host "purchase created: $($purchase | ConvertTo-Json -Compress -Depth 4)"
+            $backup = Invoke-RestMethod 'http://127.0.0.1:5099/api/backup' -Method Post -WebSession $session
+            Write-Host "backup: $($backup | ConvertTo-Json -Compress)"
+            $backupCheck = Invoke-RestMethod 'http://127.0.0.1:5099/api/backup/verify' -Method Post -ContentType 'application/json' -Body (@{ fileName = $backup.fileName } | ConvertTo-Json) -WebSession $session
+            Write-Host "backup verify: $($backupCheck | ConvertTo-Json -Compress)"
 
-            $purchasePosted = Invoke-RestMethod "http://127.0.0.1:5099/api/purchases/$($purchase.id)/post" -Method Post -WebSession $session
-            Write-Host "purchase posted: status=$($purchasePosted.status) total=$($purchasePosted.total)"
+            $accountBody = @{ code = '3100'; name = 'أرصدة افتتاحية'; isPostable = $true } | ConvertTo-Json
+            $openingAccount = Invoke-RestMethod 'http://127.0.0.1:5099/api/accounts' -Method Post -ContentType 'application/json' -Body $accountBody -WebSession $session
+            Write-Host "opening account: $($openingAccount | ConvertTo-Json -Compress)"
 
-            $trial = Invoke-RestMethod 'http://127.0.0.1:5099/api/reports/trial-balance' -WebSession $session
-            Write-Host "trial balance: $($trial | ConvertTo-Json -Compress -Depth 4)"
+            $partyBody = @{ kind = 0; code = 'CLI-001'; name = 'عميل افتتاحي'; phone = $null; taxNumber = $null; address = $null } | ConvertTo-Json
+            $party = Invoke-RestMethod 'http://127.0.0.1:5099/api/parties' -Method Post -ContentType 'application/json' -Body $partyBody -WebSession $session
+            Write-Host "party: $($party | ConvertTo-Json -Compress)"
+
+            $openingBody = @{ partyId = $party.id; amount = 250000; date = '2027-01-01'; counterAccountId = $openingAccount.id; notes = 'رصيد افتتاحي' } | ConvertTo-Json
+            $preview = Invoke-RestMethod 'http://127.0.0.1:5099/api/parties/openings/preview' -Method Post -ContentType 'application/json' -Body $openingBody -WebSession $session
+            Write-Host "opening preview: $($preview | ConvertTo-Json -Compress -Depth 5)"
+            $posted = Invoke-RestMethod 'http://127.0.0.1:5099/api/parties/openings' -Method Post -ContentType 'application/json' -Body $openingBody -WebSession $session
+            Write-Host "opening posted: $($posted | ConvertTo-Json -Compress -Depth 5)"
 
             $anon = $null
             try { $anon = Invoke-WebRequest 'http://127.0.0.1:5099/api/users' -UseBasicParsing } catch { $anon = $_.Exception.Response }
@@ -182,9 +184,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'bunyan-v21-win-x64'
+          $tag = '${{ inputs.tag }}'
           gh release delete $tag --repo ${{ github.repository }} --yes --cleanup-tag 2>$null
-          gh release create $tag bunyan-web-win-x64.zip smoke-report.txt --repo ${{ github.repository }} --title 'Bunyan V2.1 - نسخة ويندوز جاهزة للتشغيل' --notes 'حزمة تشغيل ويندوز x64 مبنية من hima2025a/bunyan. تتضمن تقرير الاختبار smoke-report.txt.'
+          gh release create $tag bunyan-web-win-x64.zip smoke-report.txt --repo ${{ github.repository }} --title "Bunyan $tag" --notes 'حزمة تشغيل ويندوز x64 مبنية من hima2025a/bunyan مع تقرير الاختبار smoke-report.txt.'
 
       - uses: actions/upload-artifact@v4
         with:
