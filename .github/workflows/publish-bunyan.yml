@@ -1,0 +1,194 @@
+name: publish-bunyan
+
+# حزمة تشغيل ويندوز للواجهة الويب: ينشر الـAPI وينسخ الواجهة في wwwroot،
+# ثم يشغّل الـexe فعليًا ويتحقق من الصفحة والتجهيز والدخول والمشروع والمستخلص قبل الحزم.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'bunyan ref to build'
+        required: false
+        default: main
+
+permissions:
+  contents: write
+
+jobs:
+  publish-win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: hima2025a/bunyan
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: بناء الواجهة إلى wwwroot
+        shell: pwsh
+        run: |
+          cd web
+          npm ci
+          npm run build
+
+      - name: نشر الـAPI لويندوز
+        shell: pwsh
+        run: |
+          dotnet publish src/Bunyan.Api -c Release -r win-x64 --self-contained true -p:DebugType=none -p:GenerateDocumentationFile=false -o publish
+          Get-ChildItem publish -Recurse -Include *.pdb | Remove-Item -Force
+
+      - name: التحقق من وجود الواجهة داخل النشر
+        shell: pwsh
+        run: |
+          if (-not (Test-Path publish/wwwroot/index.html)) { throw "wwwroot/index.html غير موجود في النشر" }
+          Get-ChildItem publish/wwwroot | Select-Object Name, Length | Format-Table | Out-String | Write-Host
+
+      - name: "تشغيل فعلي — الصفحة والتجهيز والدخول والمشروع والمستخلص"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Transcript -Path (Join-Path $PWD 'smoke-report.txt') -Force | Out-Null
+          $env:ASPNETCORE_URLS = 'http://127.0.0.1:5099'
+          $env:BUNYAN_PROVIDER = 'Sqlite'
+          $env:BUNYAN_CONNECTION = 'Data Source=' + (Join-Path $env:RUNNER_TEMP 'smoke.db')
+          $publishDir = Join-Path $PWD 'publish'
+          $exe = Join-Path $publishDir 'Bunyan.Api.exe'
+          if (-not (Test-Path $exe)) { throw "الملف التنفيذي غير موجود: $exe" }
+          $p = Start-Process -FilePath $exe -WorkingDirectory $publishDir -PassThru -RedirectStandardOutput (Join-Path $publishDir 'smoke-out.log') -RedirectStandardError (Join-Path $publishDir 'smoke-err.log')
+          try {
+            $health = $null
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 1
+              try { $health = Invoke-RestMethod 'http://127.0.0.1:5099/api/health' -TimeoutSec 2; break } catch {}
+              if ($p.HasExited) { throw "التطبيق خرج أثناء الإقلاع برمز $($p.ExitCode)" }
+            }
+            if (-not $health) { throw "الخدمة لم تستجب على 5099 خلال 60 ثانية" }
+            Write-Host "health: $($health | ConvertTo-Json -Compress)"
+
+            $page = Invoke-WebRequest 'http://127.0.0.1:5099/' -UseBasicParsing
+            Write-Host "GET / status=$($page.StatusCode) length=$($page.Content.Length)"
+            if ($page.Content -notmatch '<div id="root"') { throw "الصفحة الجذرية ليست واجهة React" }
+
+            $setupBody = @{
+              companyName = 'شركة الاختبار'
+              countryCode = 'EG'
+              currencyCode = 'EGP'
+              administratorUserName = 'admin'
+              administratorDisplayName = 'مدير النظام'
+              password = 'Web-Admin-2027!'
+              confirmPassword = 'Web-Admin-2027!'
+            } | ConvertTo-Json
+            $setup = Invoke-WebRequest 'http://127.0.0.1:5099/api/setup' -Method Post -ContentType 'application/json' -Body $setupBody -UseBasicParsing
+            Write-Host "setup status=$($setup.StatusCode)"
+
+            $session = $null
+            $loginBody = @{ userName = 'admin'; password = 'Web-Admin-2027!' } | ConvertTo-Json
+            $login = Invoke-WebRequest 'http://127.0.0.1:5099/api/auth/login' -Method Post -ContentType 'application/json' -Body $loginBody -SessionVariable session -UseBasicParsing
+            Write-Host "login status=$($login.StatusCode) body=$($login.Content)"
+
+            $me = Invoke-RestMethod 'http://127.0.0.1:5099/api/auth/me' -WebSession $session
+            Write-Host "me: $($me | ConvertTo-Json -Compress)"
+
+            $projectBody = @{
+              code = 'PRJ-001'
+              name = 'برج المعادي'
+              clientName = 'عميل الاختبار'
+              contractNumber = 'C-2027-1'
+              contractDate = '2027-01-01'
+              contractValue = 1200000000
+              startDate = '2027-01-01'
+              plannedEndDate = '2027-12-31'
+              notes = $null
+            } | ConvertTo-Json
+            $project = Invoke-RestMethod 'http://127.0.0.1:5099/api/projects' -Method Post -ContentType 'application/json' -Body $projectBody -WebSession $session
+            Write-Host "project: $($project | ConvertTo-Json -Compress)"
+
+            $certBody = @{
+              projectId = $project.id
+              periodFrom = '2027-01-01'
+              periodTo = '2027-01-31'
+              retentionBasisPoints = 500
+              advanceBasisPoints = 1000
+              notes = 'مستخلص الاختبار'
+              lines = @(
+                @{ description = 'أعمال خرسانة'; unit = 'م3'; quantity = 100; unitPrice = 150000 }
+              )
+            } | ConvertTo-Json -Depth 6
+            $cert = Invoke-RestMethod 'http://127.0.0.1:5099/api/certificates' -Method Post -ContentType 'application/json' -Body $certBody -WebSession $session
+            Write-Host "certificate created: $($cert | ConvertTo-Json -Compress -Depth 4)"
+
+            $approved = Invoke-RestMethod "http://127.0.0.1:5099/api/certificates/$($cert.id)/approve" -Method Post -WebSession $session
+            Write-Host "certificate approved: status=$($approved.status)"
+
+            $posted = Invoke-RestMethod "http://127.0.0.1:5099/api/certificates/$($cert.id)/post" -Method Post -WebSession $session
+            Write-Host "certificate posted: $($posted | ConvertTo-Json -Compress -Depth 4)"
+
+            $list = Invoke-RestMethod 'http://127.0.0.1:5099/api/certificates' -WebSession $session
+            Write-Host "certificates list: $($list | ConvertTo-Json -Compress -Depth 3)"
+
+            $supplierBody = @{ code = 'SUP-001'; name = 'مورد حديد التسليح'; phone = '01000000000'; taxNumber = '123-456-789' } | ConvertTo-Json
+            $supplier = Invoke-RestMethod 'http://127.0.0.1:5099/api/suppliers' -Method Post -ContentType 'application/json' -Body $supplierBody -WebSession $session
+            Write-Host "supplier created: $($supplier | ConvertTo-Json -Compress)"
+
+            $purchaseBody = @{
+              supplierId = $supplier.id
+              projectId = $project.id
+              invoiceDate = '2027-01-15'
+              supplierReference = 'INV-2027-15'
+              notes = 'فاتورة مورد الاختبار'
+              lines = @(
+                @{ description = 'حديد تسليح 12مم'; unit = 'طن'; quantity = 5; unitPrice = 2000000 }
+              )
+            } | ConvertTo-Json -Depth 6
+            $purchase = Invoke-RestMethod 'http://127.0.0.1:5099/api/purchases' -Method Post -ContentType 'application/json' -Body $purchaseBody -WebSession $session
+            Write-Host "purchase created: $($purchase | ConvertTo-Json -Compress -Depth 4)"
+
+            $purchasePosted = Invoke-RestMethod "http://127.0.0.1:5099/api/purchases/$($purchase.id)/post" -Method Post -WebSession $session
+            Write-Host "purchase posted: status=$($purchasePosted.status) total=$($purchasePosted.total)"
+
+            $trial = Invoke-RestMethod 'http://127.0.0.1:5099/api/reports/trial-balance' -WebSession $session
+            Write-Host "trial balance: $($trial | ConvertTo-Json -Compress -Depth 4)"
+
+            $anon = $null
+            try { $anon = Invoke-WebRequest 'http://127.0.0.1:5099/api/users' -UseBasicParsing } catch { $anon = $_.Exception.Response }
+            Write-Host "anon /api/users status=$([int]$anon.StatusCode)"
+
+            Write-Host "SMOKE OK"
+          } finally {
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+            Write-Host '--- stdout ---'
+            Get-Content (Join-Path $publishDir 'smoke-out.log') -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
+            Write-Host '--- stderr ---'
+            Get-Content (Join-Path $publishDir 'smoke-err.log') -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
+            Stop-Transcript | Out-Null
+          }
+
+      - name: حزم النشر
+        shell: pwsh
+        run: |
+          Remove-Item publish/smoke-out.log, publish/smoke-err.log -ErrorAction SilentlyContinue
+          Compress-Archive -Path publish/* -DestinationPath bunyan-web-win-x64.zip -Force
+          Get-Item bunyan-web-win-x64.zip | Select-Object Name, Length | Format-Table | Out-String | Write-Host
+          Get-FileHash bunyan-web-win-x64.zip -Algorithm SHA256 | Format-Table | Out-String | Write-Host
+
+      - name: نشر الإصدار مع الملفات
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'bunyan-v21-win-x64'
+          gh release delete $tag --repo ${{ github.repository }} --yes --cleanup-tag 2>$null
+          gh release create $tag bunyan-web-win-x64.zip smoke-report.txt --repo ${{ github.repository }} --title 'Bunyan V2.1 - نسخة ويندوز جاهزة للتشغيل' --notes 'حزمة تشغيل ويندوز x64 مبنية من hima2025a/bunyan. تتضمن تقرير الاختبار smoke-report.txt.'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bunyan-web-win-x64
+          path: |
+            bunyan-web-win-x64.zip
+            smoke-report.txt
