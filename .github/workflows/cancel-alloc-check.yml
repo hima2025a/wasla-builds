@@ -96,18 +96,13 @@ jobs:
           } finally {
             if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
             Start-Sleep -Seconds 3
+            Write-Host '--- database dump ---'
+            $env:DBP = $dbPath
+            python -c "import sqlite3,os; c=sqlite3.connect(os.environ['DBP']); print('PaymentAllocations rows:', c.execute('select count(*), coalesce(sum(Amount),0) from PaymentAllocations').fetchone()); print('allocations:', c.execute('select DocumentRefId, Amount from PaymentAllocations').fetchall()); print('invoices:', c.execute('select Status, Total from PurchaseInvoices').fetchall()); print('payments:', c.execute('select Amount from Payments').fetchall())"
             Write-Host '--- stdout tail ---'
             Get-Content (Join-Path $pub 'out.log') -ErrorAction SilentlyContinue | Select-Object -Last 15 | Write-Host
             Stop-Transcript | Out-Null
           }
-
-      - name: قراءة قاعدة البيانات
-        shell: pwsh
-        run: |
-          $dbPath = Join-Path $env:RUNNER_TEMP 'cancel.db'
-          python -c "import sqlite3,os; p=os.environ['DBP']; c=sqlite3.connect(p); print('PaymentAllocations rows:', c.execute('select count(*), coalesce(sum(Amount),0) from PaymentAllocations').fetchone()); print('invoices:', c.execute('select Id, Status, Total from PurchaseInvoices').fetchall()); print('payments:', c.execute('select Id, Amount from Payments').fetchall()); print('alloc detail:', c.execute('select DocumentRefId, Amount from PaymentAllocations').fetchall())"
-        env:
-          DBP: ${{ runner.temp }}\cancel.db
 
       - uses: actions/upload-artifact@v4
         if: always()
