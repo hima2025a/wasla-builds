@@ -1,0 +1,116 @@
+name: cancel-alloc-check
+
+# فحص سلوك إلغاء فاتورة عليها توزيع دفعة: الأرقام الفعلية من الـAPI ومن قاعدة البيانات.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'bunyan ref'
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: hima2025a/bunyan
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: بناء
+        shell: pwsh
+        run: |
+          cd web
+          npm ci
+          npm run build
+          cd ..
+          dotnet publish src/Bunyan.Api -c Release -r win-x64 --self-contained false -o publish
+
+      - name: تسلسل الإلغاء مع توزيع
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Transcript -Path (Join-Path $PWD 'cancel-report.txt') -Force | Out-Null
+          $base = 'http://127.0.0.1:5097'
+          $dbPath = Join-Path $env:RUNNER_TEMP 'cancel.db'
+          $env:ASPNETCORE_URLS = $base
+          $env:BUNYAN_PROVIDER = 'Sqlite'
+          $env:BUNYAN_CONNECTION = 'Data Source=' + $dbPath
+          $env:BUNYAN_BACKUP_FOLDER = (Join-Path $env:RUNNER_TEMP 'BUNYAN Backups')
+          $pub = Join-Path $PWD 'publish'
+          $p = Start-Process -FilePath (Join-Path $pub 'Bunyan.Api.exe') -WorkingDirectory $pub -PassThru -RedirectStandardOutput (Join-Path $pub 'out.log') -RedirectStandardError (Join-Path $pub 'err.log')
+          try {
+            for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Seconds 1; try { Invoke-RestMethod "$base/api/health" -TimeoutSec 2 | Out-Null; break } catch {} }
+            $setupBody = @{ companyName='شركة الاختبار'; countryCode='EG'; currencyCode='EGP'; administratorUserName='admin'; administratorDisplayName='مدير النظام'; password='Cancel-Admin-2027!'; confirmPassword='Cancel-Admin-2027!' } | ConvertTo-Json
+            Invoke-WebRequest "$base/api/setup" -Method Post -ContentType 'application/json' -Body $setupBody -UseBasicParsing | Out-Null
+            $session = $null
+            $loginBody = @{ userName='admin'; password='Cancel-Admin-2027!' } | ConvertTo-Json
+            Invoke-WebRequest "$base/api/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -SessionVariable session -UseBasicParsing | Out-Null
+            Write-Host "login ok"
+
+            $project = Invoke-RestMethod "$base/api/projects" -Method Post -ContentType 'application/json' -WebSession $session -Body (@{ code='PRJ-001'; name='برج الاختبار'; clientName='عميل'; contractNumber='C-1'; contractDate='2027-01-01'; contractValue=1200000000; startDate='2027-01-01'; plannedEndDate='2027-12-31'; notes=$null } | ConvertTo-Json)
+            $supplier = Invoke-RestMethod "$base/api/suppliers" -Method Post -ContentType 'application/json' -WebSession $session -Body (@{ code='SUP-001'; name='مورد الحديد'; phone='01000000000'; taxNumber='1' } | ConvertTo-Json)
+            $invoice = Invoke-RestMethod "$base/api/purchases" -Method Post -ContentType 'application/json' -WebSession $session -Body (@{ supplierId=$supplier.id; projectId=$project.id; invoiceDate='2027-01-20'; supplierReference='INV-1'; notes=$null; lines=@(@{ description='حديد'; unit='طن'; quantity=5; unitPrice=2000000 }) } | ConvertTo-Json -Depth 6)
+            $posted = Invoke-RestMethod "$base/api/purchases/$($invoice.id)/post" -Method Post -WebSession $session
+            Write-Host "invoice posted: status=$($posted.status) total=$($posted.total)"
+
+            $payment = Invoke-RestMethod "$base/api/payments" -Method Post -ContentType 'application/json' -WebSession $session -Body (@{ partyName='مورد الحديد'; projectId=$project.id; paymentDate='2027-01-25'; amount=500000; method=1; reference='REF-1'; notes=$null; allocations=@(@{ documentId=$invoice.id; kind=1; amount=200000 }) } | ConvertTo-Json -Depth 6)
+            Write-Host "payment posted: $($payment | ConvertTo-Json -Compress)"
+
+            Write-Host '--- open documents BEFORE cancel'
+            $open1 = Invoke-RestMethod "$base/api/payments/open-documents?partyName=%D9%85%D9%88%D8%B1%D8%AF%20%D8%A7%D9%84%D8%AD%D8%AF%D9%8A%D8%AF" -WebSession $session
+            Write-Host ($open1 | ConvertTo-Json -Compress -Depth 5)
+
+            Write-Host '--- balances BEFORE cancel'
+            $bal1 = Invoke-RestMethod "$base/api/payments/balances" -WebSession $session
+            Write-Host ($bal1 | ConvertTo-Json -Compress -Depth 5)
+
+            Write-Host '--- cancel the posted invoice'
+            try {
+              $cancel = Invoke-RestMethod "$base/api/purchases/$($invoice.id)/cancel" -Method Post -ContentType 'application/json' -WebSession $session -Body (@{ reversalDate='2027-01-26'; reason='إلغاء لاختبار السلوك' } | ConvertTo-Json)
+              Write-Host "cancel response: $($cancel | ConvertTo-Json -Compress -Depth 4)"
+            } catch {
+              Write-Host "cancel FAILED: $($_.Exception.Message)"
+              try { $r=$_.Exception.Response; if($r){ $sr=New-Object System.IO.StreamReader($r.GetResponseStream()); Write-Host ("cancel body: " + $sr.ReadToEnd()) } } catch {}
+            }
+
+            Write-Host '--- open documents AFTER cancel'
+            $open2 = Invoke-RestMethod "$base/api/payments/open-documents?partyName=%D9%85%D9%88%D8%B1%D8%AF%20%D8%A7%D9%84%D8%AD%D8%AF%D9%8A%D8%AF" -WebSession $session
+            Write-Host ($open2 | ConvertTo-Json -Compress -Depth 5)
+
+            Write-Host '--- balances AFTER cancel'
+            $bal2 = Invoke-RestMethod "$base/api/payments/balances" -WebSession $session
+            Write-Host ($bal2 | ConvertTo-Json -Compress -Depth 5)
+          } finally {
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+            Start-Sleep -Seconds 3
+            Write-Host '--- stdout tail ---'
+            Get-Content (Join-Path $pub 'out.log') -ErrorAction SilentlyContinue | Select-Object -Last 15 | Write-Host
+            Stop-Transcript | Out-Null
+          }
+
+      - name: قراءة قاعدة البيانات
+        shell: pwsh
+        run: |
+          $dbPath = Join-Path $env:RUNNER_TEMP 'cancel.db'
+          python -c "import sqlite3,os; p=os.environ['DBP']; c=sqlite3.connect(p); print('PaymentAllocations rows:', c.execute('select count(*), coalesce(sum(Amount),0) from PaymentAllocations').fetchone()); print('invoices:', c.execute('select Id, Status, Total from PurchaseInvoices').fetchall()); print('payments:', c.execute('select Id, Amount from Payments').fetchall()); print('alloc detail:', c.execute('select DocumentRefId, Amount from PaymentAllocations').fetchall())"
+        env:
+          DBP: ${{ runner.temp }}\cancel.db
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cancel-report
+          path: cancel-report.txt
